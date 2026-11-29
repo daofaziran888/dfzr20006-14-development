@@ -9,6 +9,15 @@ from typing import Any
 from app.seed import SEED_ROWS
 
 
+# 核定回执、停工时段和逾期台账是隐患整改/整改验收的辅助数据，
+# 不计入对外公布的“业务模块”数量与运营概览。
+INTERNAL_TABLES: set[str] = {
+    "hazard_stoppage",
+    "rectify_calibration",
+    "overdue_ledger",
+}
+
+
 class Store:
     def __init__(self) -> None:
         self._tables: dict[str, list[dict[str, Any]]] = {
@@ -16,7 +25,7 @@ class Store:
         }
 
     def module_names(self) -> list[str]:
-        return sorted(self._tables)
+        return sorted(name for name in self._tables if name not in INTERNAL_TABLES)
 
     def rows(self, module: str) -> list[dict[str, Any]]:
         return self._tables.setdefault(module, [])

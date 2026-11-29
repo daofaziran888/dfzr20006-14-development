@@ -67,6 +67,46 @@ def hazard_verify(hazard_id: int) -> dict:
     return br.verify_hazard_rectify(hazard_id)
 
 
+# ---- Flow 5b: 整改期限核定回执 → 整改验收 → 逾期台账 ----
+
+@router.get("/rectify-calibration/{verify_id}")
+def rectify_calibration(verify_id: int, base: str | None = Query(default=None)) -> dict:
+    """查看某笔验收采用的整改期限核定回执（含截止时间与逾期结论）。"""
+    return br.calibrate_verify_receipt(verify_id, base=base)
+
+
+@router.post("/rectify-verify/{verify_id}/confirm")
+def rectify_verify_confirm(
+    verify_id: int, conclusion: str | None = Query(default=None)
+) -> dict:
+    """确认验收：核销核定回执并同步逾期台账。"""
+    return br.confirm_rectify_verify(verify_id, conclusion=conclusion)
+
+
+@router.get("/overdue-ledger")
+def overdue_ledger(penalty: bool | None = Query(default=None)) -> dict:
+    """逾期台账。"""
+    rows = br.overdue_ledger(penalty=penalty)
+    return {"total": len(rows), "items": rows}
+
+
+@router.post("/overdue-ledger/{ledger_id}/explanation")
+def overdue_explanation(ledger_id: int, explanation: str = Query(...), owner: str | None = Query(default=None)) -> dict:
+    """原责任人办理超期说明。"""
+    return br.submit_overdue_explanation(ledger_id, explanation=explanation, owner=owner)
+
+
+@router.get("/hazard-stoppage/{hazard_id}")
+def hazard_stoppage(hazard_id: int) -> dict:
+    """查看某隐患的获准停工计时与累计扣时。"""
+    from app.services.hazard_rectify import HazardRectifyService
+
+    hazard = store.find("hazard_rectify", hazard_id)
+    if hazard is None:
+        return {"ok": False, "message": f"隐患单 {hazard_id} 不存在"}
+    return {"ok": True, **HazardRectifyService().approved_break(hazard_id)}
+
+
 # ---- Flow 6: 应急预案 → 演练记录 → 安全培训 ----
 
 @router.get("/plan-to-drill/{plan_id}")

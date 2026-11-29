@@ -191,19 +191,152 @@ def inspect_log_to_hazard(log_id: int) -> dict[str, Any]:
 # ===========================================================================
 
 def verify_hazard_rectify(hazard_id: int) -> dict[str, Any]:
-    """整改验收关联隐患整改，每个隐患只能验收一次。"""
+    """整改验收关联隐患整改，每个隐患只能验收一次（已撤回的验收不占用名额）。"""
     hazard = store.find("hazard_rectify", hazard_id)
     if hazard is None:
         return {"ok": False, "message": f"隐患单 {hazard_id} 不存在"}
     if hazard.get("status") != "已确认":
         return {"ok": False, "message": "隐患尚未整改完成，不可验收"}
 
-    # 检查是否已有验收记录
+    # 检查是否已有验收记录（已撤回的不算）
     for row in store.rows("rectify_verify"):
-        if str(row.get("登记编号", "")) == f"RECT-H{hazard_id}":
+        if (
+            str(row.get("登记编号", "")) == f"RECT-H{hazard_id}"
+            and row.get("status") != "已撤回"
+        ):
             return {"ok": False, "message": f"隐患单 {hazard_id} 已有验收记录", "existing": row}
 
     return {"ok": True, "message": "", "hazard": hazard}
+
+
+# ===========================================================================
+# Cross-module flow 5b: 整改期限核定回执 → 整改验收 → 逾期台账
+# ===========================================================================
+
+def calibrate_verify_receipt(
+    verify_id: int, *, base: str | None = None
+) -> dict[str, Any]:
+    """查看某笔验收的整改期限核定回执（实时核算，不落库）。
+
+    base 可指定判定基准；补批时段默认参与计算，但已签收（核销）的验收
+    保留当时采用的依据，此处直接返回签收时的那份回执。
+    """
+    from app.services import rectify_layout as layout
+    from app.services.rectify_verify import RectifyVerifyService
+
+    entry = store.find("rectify_verify", verify_id)
+    if entry is None:
+        return {"ok": False, "message": f"验收记录 {verify_id} 不存在"}
+    service = RectifyVerifyService()
+    hazard = service._hazard_for(entry)
+    if hazard is None:
+        return {"ok": False, "message": "验收记录未关联有效的隐患单"}
+    signed = service.receipt_for(entry)
+    if signed and signed.get("状态") == "已核销":
+        return {
+            "ok": True,
+            "replay": True,
+            "message": "该验收已签收，回执固定为当时采用的核定",
+            "receipt": signed,
+            "verify_status": entry.get("status"),
+            "can_continue": False,
+        }
+    from app.services import rectify_layout as layout
+
+    basis = None
+    if base:
+        try:
+            basis = layout.parse_moment(base)
+        except ValueError:
+            return {"ok": False, "message": f"无法解析判定基准时间：{base}"}
+    receipt = layout.build_receipt(
+        hazard, verify_start=service._verify_start(entry), base=basis
+    )
+    return {
+        "ok": True,
+        "replay": False,
+        "message": "按当前获批停工时段实时核算",
+        "receipt": {
+            "回执编号": "预核定",
+            "hazard_id": int(hazard.get("id", 0)),
+            "verify_id": verify_id,
+            **receipt,
+            "状态": "未签收",
+            "生成方式": "实时核算",
+        },
+        "verify_status": entry.get("status"),
+        "can_continue": entry.get("status") != "已确认",
+    }
+
+
+def confirm_rectify_verify(
+    verify_id: int, *, conclusion: str | None = None
+) -> dict[str, Any]:
+    """整改验收确认：核销核定回执，并把逾期结论同步到逾期台账。"""
+    entry = store.find("rectify_verify", verify_id)
+    if entry is None:
+        return {"ok": False, "message": f"验收记录 {verify_id} 不存在"}
+    if conclusion:
+        entry["验收结论"] = conclusion
+    from app.services.rectify_verify import RectifyVerifyService
+
+    updated, message = RectifyVerifyService().run_action(verify_id, "确认验收")
+    if updated is None:
+        return {"ok": False, "message": message}
+    ledger = next(
+        (
+            row for row in store.rows("overdue_ledger")
+            if int(row.get("verify_id") or 0) == int(verify_id)
+        ),
+        None,
+    )
+    receipt = next(
+        (
+            row for row in store.rows("rectify_calibration")
+            if int(row.get("verify_id") or 0) == int(verify_id)
+            and row.get("状态") == "已核销"
+        ),
+        None,
+    )
+    return {
+        "ok": True,
+        "message": message,
+        "verify": updated,
+        "receipt": receipt,
+        "overdue_ledger": ledger,
+    }
+
+
+def overdue_ledger(*, penalty: bool | None = None) -> list[dict[str, Any]]:
+    """逾期台账查询，可按是否超期过滤。"""
+    rows = list(store.rows("overdue_ledger"))
+    if penalty is not None:
+        rows = [row for row in rows if bool(row.get("是否超期")) is penalty]
+    return rows
+
+
+def submit_overdue_explanation(
+    ledger_id: int, *, explanation: str, owner: str | None = None
+) -> dict[str, Any]:
+    """原责任人对超期条目办理超期说明。"""
+    from app.services import rectify_layout as layout
+
+    entry = next(
+        (row for row in store.rows("overdue_ledger") if int(row.get("id", 0)) == ledger_id),
+        None,
+    )
+    if entry is None:
+        return {"ok": False, "message": f"逾期台账 {ledger_id} 不存在"}
+    if not entry.get("是否超期"):
+        return {"ok": False, "message": "该验收未超期，无需办理超期说明", "ledger": entry}
+    text = str(explanation or "").strip()
+    if not text:
+        return {"ok": False, "message": "超期说明不能为空", "ledger": entry}
+    entry["超期说明"] = text
+    entry["超期说明状态"] = "已提交"
+    entry["说明提交人"] = owner or entry.get("原责任人")
+    entry["更新时间"] = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    return {"ok": True, "message": "超期说明已提交", "ledger": entry}
 
 
 # ===========================================================================
@@ -481,20 +614,35 @@ def check_license_expiry() -> list[dict[str, Any]]:
 
 
 def check_rectify_overdue() -> list[dict[str, Any]]:
-    """检查逾期的隐患整改项。"""
+    """检查逾期的隐患整改项：优先采用已签收的核定截止，无回执才回落到原期限。"""
+    from app.services import rectify_layout as layout
+
     overdue: list[dict[str, Any]] = []
     today = date.today()
     for row in store.rows("hazard_rectify"):
         if row.get("status") in ("已撤回", "已确认"):
             continue
-        deadline_str = str(row.get("整改期限", ""))
+        # 已签收的核定：逾期阈值以回执中的“核定截止”为准，而不是原期限
+        receipt = layout.active_receipt(int(row.get("id", 0)), statuses=("待核销",))
+        if receipt is not None:
+            threshold_str = str(receipt.get("逾期阈值") or receipt.get("核定截止") or "")
+        else:
+            threshold_str = str(row.get("整改期限", ""))
         try:
-            deadline = date.fromisoformat(deadline_str)
-            days_overdue = (today - deadline).days
-            if days_overdue > RECTIFY_OVERDUE_DAYS:
-                overdue.append({**row, "days_overdue": days_overdue})
+            threshold = layout.parse_moment(threshold_str, end_of_day=True)
         except ValueError:
-            pass
+            continue
+        # 原系统按“日期”判断，截止日次日才算逾期；判定基准取当天零点。
+        reference = layout.parse_moment(today.isoformat())
+        if reference > threshold:
+            days_overdue = (reference - threshold).days
+            if days_overdue > RECTIFY_OVERDUE_DAYS:
+                overdue.append({
+                    **row,
+                    "days_overdue": days_overdue,
+                    "核定截止": layout.format_moment(threshold),
+                    "回执编号": receipt.get("回执编号") if receipt else None,
+                })
     return overdue
 
 

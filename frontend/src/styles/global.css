@@ -58,6 +58,13 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .timeline-bar.status-运行中 { background: #3b82f6; }
 .timeline-bar.status-已完成 { background: #22c55e; }
 .timeline-bar.status-失败 { background: #ef4444; }
+/* 整改期限核定 */
+.calibration-panel { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.calibration-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.calibration-hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+.calibration-panel .analysis-form { margin: 0; padding: 0; border: none; background: none; }
+.calibration-span { grid-column: 1 / -1; }
+.calibration-panel .dag-detail { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; }
 .timeline-log { padding: 10px 14px; background: #1e293b; color: #e2e8f0; border-radius: 6px; font-family: monospace; font-size: 12px; max-height: 180px; overflow-y: auto; margin-top: 8px; }
 /* 分析看板 */
 .analysis-summary { display: flex; gap: 12px; flex-wrap: wrap; }
